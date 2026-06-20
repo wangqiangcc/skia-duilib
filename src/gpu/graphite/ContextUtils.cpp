@@ -27,7 +27,9 @@
 #include "src/gpu/graphite/RecorderPriv.h"
 #include "src/gpu/graphite/RenderPassDesc.h"
 #include "src/gpu/graphite/Renderer.h"
+#include "src/gpu/graphite/ResourceTypes.h"
 #include "src/gpu/graphite/ShaderCodeDictionary.h"
+#include "src/gpu/graphite/TextureFormat.h"
 #include "src/gpu/graphite/UniformManager.h"
 #include "src/gpu/graphite/UniquePaintParamsID.h"
 #include "src/gpu/graphite/compute/ComputeStep.h"
@@ -39,53 +41,29 @@
 
 namespace skgpu::graphite {
 
-UniquePaintParamsID ExtractPaintData(Recorder* recorder,
-                                     PipelineDataGatherer* gatherer,
-                                     PaintParamsKeyBuilder* builder,
-                                     const Layout layout,
-                                     const SkM44& local2Dev,
-                                     const PaintParams& p,
-                                     const Geometry& geometry,
-                                     const SkColorInfo& targetColorInfo) {
-    SkDEBUGCODE(builder->checkReset());
-
-    gatherer->resetWithNewLayout(layout);
-
-    KeyContext keyContext(recorder,
-                          local2Dev,
-                          targetColorInfo,
-                          geometry.isShape() || geometry.isEdgeAAQuad()
-                                  ? KeyGenFlags::kDefault
-                                  : KeyGenFlags::kDisableSamplingOptimization,
-                          p.color());
-    p.toKey(keyContext, builder, gatherer);
-
-    return recorder->priv().shaderCodeDictionary()->findOrCreate(builder);
-}
-
 bool CanUseHardwareBlending(const Caps* caps,
-                            std::optional<SkBlendMode> blendMode,
+                            TextureFormat targetFormat,
+                            SkBlendMode bm,
                             Coverage coverage) {
-    // If the blend mode is absent, this is assumed to be for a runtime blender, for which we always
-    // do a dst read.
-    if (!blendMode.has_value()) {
-        return false;
-    }
-
     // Check for special cases that would prevent the usage of direct hardware blending and
     // require us to fall back to using shader-based blending.
-    const SkBlendMode bm = blendMode.value();
     const bool hasCoverage = coverage != Coverage::kNone;
+    const bool dstIsFast = caps->getDstReadStrategy() != DstReadStrategy::kTextureCopy;
     if (// Using LCD coverage (which must be applied after the blend equation) with any blend mode
         // besides SkBlendMode::kSrcOver
         // TODO(b/414597217): Add support to use dual-source blending with LCD coverage.
         (coverage == Coverage::kLCD && bm != SkBlendMode::kSrcOver) ||
 
-        // SkBlendMode::kPlus always clamps its output to [0,1], but we can't rely on hardware
-        // blending to do that for all texture formats.
-        // NOTE: We could check the draw dst properties to only do in-shader blending with plus when
-        // necessary, but we can't detect that during shader precompilation.
-        bm == SkBlendMode::kPlus ||
+        // SkBlendMode::kPlus clamps its output to [0,1], e.g. clamp(D+S,0,1), which is then
+        // combined with coverage (f) for a final written value of:
+        //   (1-f)*D + f*clamp(D+S,0,1)
+        //
+        // This can be rewritten to min(D+f*S, D+f*(1-D)), which is not representable with *any*
+        // hardware blend configuration. However, when the target format clamps to [0,1], we can
+        // approximate the output as min(D+f*S, 1) with a slight degradation in AA quality.
+        //
+        // If access to D doesn't require a texture copy, prefer shader blending for the quality.
+        (bm == SkBlendMode::kPlus && (dstIsFast || !TextureFormatAutoClamps(targetFormat))) ||
 
         // Using an advanced blend mode but the hardware does not support them
         (bm > SkBlendMode::kLastCoeffMode && !caps->supportsHardwareAdvancedBlending()) ||
@@ -163,16 +141,18 @@ std::string EmitSamplerLayout(const ResourceBindingRequirements& bindingReqs, in
     return result;
 }
 
-std::string GetPipelineLabel(const ShaderCodeDictionary* dict,
+std::string GetPipelineLabel(const Caps* caps,
+                             const ShaderCodeDictionary* dict,
                              const RenderPassDesc& renderPassDesc,
                              const RenderStep* renderStep,
                              UniquePaintParamsID paintID) {
+    // KEEP IN SYNC with ShaderInfo::pipelineLabel()
     std::string label = renderPassDesc.toPipelineLabel().c_str(); // includes the write swizzle
     label += " + ";
     label += renderStep->name();
     label += " + ";
     // the shader portion will be "(empty)" for depth-only draws
-    label += dict->idToString(paintID).c_str();
+    label += dict->idToString(caps, paintID).c_str();
     return label;
 }
 

@@ -4,35 +4,30 @@
  * Use of this source code is governed by a BSD-style license that can be
  * found in the LICENSE file.
  */
-
 #ifndef skgpu_graphite_Caps_DEFINED
 #define skgpu_graphite_Caps_DEFINED
 
-#include <optional>
-#include <string>
-#include <string_view>
-#include <utility>
-
-#include "include/core/SkImageInfo.h"
+#include "include/core/SkColorType.h"
 #include "include/core/SkRefCnt.h"
+#include "include/core/SkSize.h"
 #include "include/gpu/GpuTypes.h"
 #include "include/private/base/SkAlign.h"
+#include "include/private/base/SkAssert.h"
 #include "src/base/SkEnumBitMask.h"
 #include "src/gpu/ResourceKey.h"
 #include "src/gpu/Swizzle.h"
 #include "src/gpu/graphite/ResourceTypes.h"
-#include "src/gpu/graphite/TextureProxy.h"
 #include "src/text/gpu/SubRunControl.h"
 
-#if defined(GPU_TEST_UTILS)
-#include "src/gpu/graphite/ContextOptionsPriv.h"
-#endif
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <string_view>
+#include <utility>
 
-enum class SkBlendMode;
-enum class SkTextureCompressionType;
 class SkCapabilities;
-class SkStream;
-class SkWStream;
+enum class SkTextureCompressionType;
 
 namespace SkSL { struct ShaderCaps; }
 
@@ -40,17 +35,22 @@ namespace skgpu { class ShaderErrorHandler; }
 
 namespace skgpu::graphite {
 
-struct AttachmentDesc;
-enum class BufferType : int;
-struct ContextOptions;
 class ComputePipelineDesc;
 class GraphicsPipelineDesc;
 class GraphiteResourceKey;
 class RendererProvider;
-struct RenderPassDesc;
 class TextureInfo;
+enum class DepthStencilFlags : int;
+enum class PathRendererStrategy;
+enum class TextureFormat : uint8_t;
+struct AttachmentDesc;
+struct ContextOptions;
+struct RenderPassDesc;
 
 struct ResourceBindingRequirements {
+    /* The API of the backend currently in use. */
+    BackendApi fBackendApi = BackendApi::kUnsupported;
+
     /* The required data layout rules for the contents of a uniform buffer. */
     Layout fUniformBufferLayout = Layout::kInvalid;
 
@@ -66,9 +66,9 @@ struct ResourceBindingRequirements {
 
     /**
      * Whether intrinsic constant information is stored as push constants (rather than normal UBO).
-     * Currently only relevant or possibly true for Vulkan.
+     * Currently only relevant or possibly true for Dawn or Vulkan.
      */
-    bool fUseVulkanPushConstantsForIntrinsicConstants = false;
+    bool fUsePushConstantsForIntrinsicConstants  = false;
 
     /**
      * Whether compute shader textures use separate index ranges from other resources (i.e. buffers)
@@ -79,15 +79,14 @@ struct ResourceBindingRequirements {
      * Define set indices. We assume that even if textures and samplers must be bound separately,
      * they will still be contained within the same set/group.
      */
-    static constexpr int kUnassigned = -1;
-    int fUniformsSetIdx              = kUnassigned;
-    int fTextureSamplerSetIdx        = kUnassigned;
-    int fInputAttachmentSetIdx       = kUnassigned;
+    static constexpr int kUnassigned  = -1;
+    int fUniformsSetIdx               = kUnassigned;
+    int fTextureSamplerSetIdx         = kUnassigned;
+    int fInputAttachmentSetIdx        = kUnassigned;
     /* Define uniform buffer bindings */
-    int fIntrinsicBufferBinding      = kUnassigned;
-    int fRenderStepBufferBinding     = kUnassigned;
-    int fPaintParamsBufferBinding    = kUnassigned;
-    int fGradientBufferBinding       = kUnassigned;
+    int fIntrinsicBufferBinding       = kUnassigned;
+    int fCombinedUniformBufferBinding = kUnassigned;
+    int fGradientBufferBinding        = kUnassigned;
 };
 
 class Caps {
@@ -101,7 +100,7 @@ public:
 #if defined(GPU_TEST_UTILS)
     std::string_view deviceName() const { return fDeviceName; }
 
-    PathRendererStrategy requestedPathRendererStrategy() const {
+    std::optional<PathRendererStrategy> requestedPathRendererStrategy() const {
         return fRequestedPathRendererStrategy;
     }
 #endif
@@ -110,7 +109,7 @@ public:
      * TODO(b/390473370): Once backends initialize a Caps-level format table, these will not need
      * to be virtual anymore:
      */
-    virtual bool isSampleCountSupported(TextureFormat, uint8_t requestedSampleCount) const = 0;
+    virtual bool isSampleCountSupported(TextureFormat, SampleCount) const = 0;
     /* Return the TextureFormat that satisfies `dsFlags`. */
     virtual TextureFormat getDepthStencilFormat(SkEnumBitMask<DepthStencilFlags>) const = 0;
 
@@ -119,15 +118,15 @@ public:
                                                         Discardable) const = 0;
 
     virtual TextureInfo getDefaultSampledTextureInfo(SkColorType,
-                                                     Mipmapped mipmapped,
+                                                     Mipmapped,
                                                      Protected,
                                                      Renderable) const = 0;
 
-    virtual TextureInfo getTextureInfoForSampledCopy(const TextureInfo& textureInfo,
-                                                     Mipmapped mipmapped) const = 0;
+    virtual TextureInfo getTextureInfoForSampledCopy(const TextureInfo&,
+                                                     Mipmapped) const = 0;
 
     virtual TextureInfo getDefaultCompressedTextureInfo(SkTextureCompressionType,
-                                                        Mipmapped mipmapped,
+                                                        Mipmapped,
                                                         Protected) const = 0;
 
     virtual TextureInfo getDefaultStorageTextureInfo(SkColorType) const = 0;
@@ -146,7 +145,17 @@ public:
                                       RenderPassDesc*,
                                       const RendererProvider*) const { return false; }
 
+    SkColorType getDefaultColorType(const TextureInfo&) const;
     bool areColorTypeAndTextureInfoCompatible(SkColorType, const TextureInfo&) const;
+
+    // Tries to return a sample count > 1 if needing MSAA to render into the target specification.
+    // If the target is already multisampled, it will be that count; otherwise it will be the
+    // highest supported sample count less than the configured max internal sample count.
+    //
+    // NOTE: If avoidMSAA() is true (either from ContextOptions or driver workarounds), the max
+    // internal sample count is 1. In this case getCompatibleMSAASampleCount() returns k1 for single
+    // sampled targets to show MSAA isn't supported.
+    SampleCount getCompatibleMSAASampleCount(const TextureInfo&) const;
 
     bool isTexturable(const TextureInfo&) const;
     virtual bool isRenderable(const TextureInfo&) const = 0;
@@ -155,7 +164,11 @@ public:
     virtual bool loadOpAffectsMSAAPipelines() const { return false; }
 
     int maxTextureSize() const { return fMaxTextureSize; }
-    uint8_t defaultMSAASamplesCount() const { return fDefaultMSAASamples; }
+
+    bool avoidMSAA() const {
+        // Publicly, treat avoiding MSAA due to device issues or due to client option equivalently.
+        return fAvoidMSAA || fMaxInternalSampleCount == SampleCount::k1;
+    }
 
     /**
      * Returns the maximum number of varyings allowed in a render pipeline. Note that this is the
@@ -189,7 +202,7 @@ public:
      */
     size_t requiredTransferBufferAlignment() const { return fRequiredTransferBufferAlignment; }
 
-    /* Returns the aligned rowBytes when transfering to or from a Texture */
+    /* Returns the aligned rowBytes when transferring to or from a Texture */
     size_t getAlignedTextureDataRowBytes(size_t rowBytes) const {
         return SkAlignTo(rowBytes, fTextureDataRowBytesAlignment);
     }
@@ -202,12 +215,15 @@ public:
         return {};
     }
 
+    /* Returns a compressed label describing the immutable sampler for the Pipeline label */
+    virtual std::string toString(const ImmutableSamplerInfo&) const { return ""; }
+
     /**
      * Backends may have restrictions on what types of textures support Device::writePixels().
      * If this returns false then the caller should implement a fallback where a temporary texture
-     * is created, pixels are written to it, and then that is copied or drawn into the the surface.
+     * is created, pixels are written to it, and then that is copied or drawn into the surface.
      */
-    virtual bool supportsWritePixels(const TextureInfo& textureInfo) const = 0;
+    virtual bool supportsWritePixels(const TextureInfo&) const = 0;
 
     /**
      * Backends may have restrictions on what types of textures support Device::readPixels().
@@ -215,39 +231,23 @@ public:
      * is created, the original texture is copied or drawn into it, and then pixels read from
      * the temporary texture.
      */
-    virtual bool supportsReadPixels(const TextureInfo& textureInfo) const = 0;
+    virtual bool supportsReadPixels(const TextureInfo&) const = 0;
 
     /**
-     * Given a dst pixel config and a src color type what color type must the caller coax the
-     * the data into in order to use writePixels.
+     * Given a texture config and its color type interpretation, returns the color type that matches
+     * the texture's layout after a copy (i.e. does not have any of the automatic swizzling that
+     * occurs during regular sampling). The returned colortype either represents the color type that
+     * source data must be coaxed into for writePixels(), or it represents the color type after a
+     * readPixels() operation.
      *
      * We currently don't have an SkColorType for a 3 channel RGB format. Additionally the current
      * implementation of raster pipeline requires power of 2 channels, so it is not easy to add such
      * an SkColorType. Thus we need to check for data that is 3 channels using the isRGBFormat
-     * return value and handle it manually
+     * return value and handle it manually.
      */
-    virtual std::pair<SkColorType, bool /*isRGB888Format*/> supportedWritePixelsColorType(
-            SkColorType dstColorType,
-            const TextureInfo& dstTextureInfo,
-            SkColorType srcColorType) const = 0;
-
-    /**
-     * Given a src surface's color type and its texture info as well as a color type the caller
-     * would like read into, this provides a legal color type that the caller can use for
-     * readPixels. The returned color type may differ from the passed dstColorType, in
-     * which case the caller must convert the read pixel data (see GrConvertPixels). When converting
-     * to dstColorType the swizzle in the returned struct should be applied. The caller must check
-     * the returned color type for kUnknown.
-     *
-     * We currently don't have an SkColorType for a 3 channel RGB format. Additionally the current
-     * implementation of raster pipeline requires power of 2 channels, so it is not easy to add such
-     * an SkColorType. Thus we need to check for data that is 3 channels using the isRGBFormat
-     * return value and handle it manually
-     */
-    virtual std::pair<SkColorType, bool /*isRGBFormat*/> supportedReadPixelsColorType(
-            SkColorType srcColorType,
-            const TextureInfo& srcTextureInfo,
-            SkColorType dstColorType) const = 0;
+    std::pair<SkColorType, bool /*isRGB888Format*/> supportedTransferColorType(
+            SkColorType colorType,
+            const TextureInfo& textureInfo) const;
 
     /**
      * Checks whether the passed color type is renderable. If so, the same color type is passed
@@ -311,6 +311,11 @@ public:
 
     /* Returns whether multisampled render to single sampled is supported. */
     bool msaaRenderToSingleSampledSupport() const { return fMSAARenderToSingleSampledSupport; }
+
+    /* Returns whether multisampled render to single sampled is supported for a given texture. */
+    virtual bool msaaTextureRenderToSingleSampledSupport(const TextureInfo& info) const {
+        return this->msaaRenderToSingleSampledSupport();
+    }
 
     /**
      * Returns whether a render pass can have MSAA/depth/stencil attachments and a resolve
@@ -389,6 +394,25 @@ public:
      *   VK_EXT_extended_dynamic_state2.
      */
     bool useBasicDynamicState() const { return fUseBasicDynamicState; }
+    /**
+     * Whether all vertex input state is dynamic.
+     * This set corresponds to state from VK_EXT_vertex_input_dynamic_state.  This state is
+     * equivalently pulled out of the shaders pipeline via VK_EXT_graphics_pipeline_library
+     * (usePipelineLibraries()).
+     */
+    bool useVertexInputDynamicState() const { return fUseVertexInputDynamicState; }
+    /**
+     * Whether VK_EXT_graphics_pipeline_library should be used.  In this case, the "shaders" subset
+     * of the pipeline is compiled separately, then fast-linked with the vertex input and fragment
+     * output state to create the final library.  Currently, this is a detail of the Vulkan backend,
+     * which helps VkPipelineCache hits (because the shaders pipeline hits the cache, and blend
+     * state is patched in).  However, this is most useful once exposed to the front-end, such that
+     * it can track the (fewer) shaders pipeline separately, have the complete pipelines point to
+     * the shaders pipeline, avoid unnecessary cache look ups, and more.  (skbug.com/414645289)
+     */
+    bool usePipelineLibraries() const { return fUsePipelineLibraries; }
+
+    bool supportsHostImageCopy() const { return fSupportsHostImageCopy; }
 
     skgpu::ShaderErrorHandler* shaderErrorHandler() const { return fShaderErrorHandler; }
 
@@ -398,6 +422,7 @@ public:
      */
     virtual DstReadStrategy getDstReadStrategy() const;
 
+    float minPathSizeForMSAA() const { return fMinMSAAPathSize; }
     float minDistanceFieldFontSize() const { return fMinDistanceFieldFontSize; }
     float glyphsAsPathsFontSize() const { return fGlyphsAsPathsFontSize; }
 
@@ -438,27 +463,6 @@ protected:
     }
 #endif
 
-    /**
-     * There are only a few possible valid sample counts (1, 2, 4, 8, 16). So we can key on those 5
-     * options instead of the actual sample value.
-     */
-    static inline uint32_t SamplesToKey(uint32_t numSamples) {
-        switch (numSamples) {
-            case 1:
-                return 0;
-            case 2:
-                return 1;
-            case 4:
-                return 2;
-            case 8:
-                return 3;
-            case 16:
-                return 4;
-            default:
-                SkUNREACHABLE;
-        }
-    }
-
     /* ColorTypeInfo for a specific format. Used in format tables. */
     struct ColorTypeInfo {
         ColorTypeInfo() = default;
@@ -487,7 +491,7 @@ protected:
     };
 
     int fMaxTextureSize = 0;
-    uint8_t fDefaultMSAASamples = 4;
+
     size_t fRequiredUniformBufferAlignment = 0;
     size_t fRequiredStorageBufferAlignment = 0;
     size_t fRequiredTransferBufferAlignment = 0;
@@ -507,17 +511,31 @@ protected:
     bool fBufferMapsAreAsync = false;
     bool fMSAARenderToSingleSampledSupport = false;
     bool fDifferentResolveAttachmentSizeSupport = false;
+    bool fAvoidMSAA = false;
 
     bool fComputeSupport = false;
     bool fSupportsAHardwareBufferImages = false;
-    BlendEquationSupport fBlendEqSupport = BlendEquationSupport::kBasic;
     bool fFullCompressedUploadSizeMustAlignToBlockDims = false;
+
+    // Dynamic state.  The granularity is less fine than Vulkan's, but there is still some
+    // granularity to allow for some dynamic state to be disabled due to driver bugs without having
+    // to disable everything.  Eventually, these can be used to create fewer pipelines in the first
+    // place (b/414645289).
+    bool fUseBasicDynamicState = false;
+    bool fUseVertexInputDynamicState = false;
+    bool fUsePipelineLibraries = false;
+
+    // Whether it's possible to upload data to images using the CPU (host) instead of the device.
+    // Under certain circumstances, it's more efficient to upload data in this way instead of
+    // through a staging buffer.
+    bool fSupportsHostImageCopy = false;
 
 #if defined(GPU_TEST_UTILS)
     bool fDrawBufferCanBeMappedForReadback = true;
 #endif
 
     ResourceBindingRequirements fResourceBindingReqs;
+    BlendEquationSupport fBlendEqSupport = BlendEquationSupport::kBasic;
 
     GpuStatsFlags fSupportedGpuStats = GpuStatsFlags::kNone;
 
@@ -532,11 +550,16 @@ protected:
 
 #if defined(GPU_TEST_UTILS)
     std::string fDeviceName;
-    int fMaxTextureAtlasSize = 2048;
-    PathRendererStrategy fRequestedPathRendererStrategy;
+    std::optional<PathRendererStrategy> fRequestedPathRendererStrategy;
 #endif
+
+    // NOTE: This is a requested limit, the actual supported sample counts for a particular format
+    // could be lower or higher.
+    SampleCount fMaxInternalSampleCount = SampleCount::k4;
+
     size_t fGlyphCacheTextureMaximumBytes = 2048 * 1024 * 4;
 
+    float fMinMSAAPathSize = 0;
     float fMinDistanceFieldFontSize = 18;
     float fGlyphsAsPathsFontSize = 324;
 
@@ -549,15 +572,11 @@ protected:
 
     bool fSetBackendLabels = false;
 
-    // Dynamic state.  The granularity is less fine than Vulkan's, but there is still some
-    // granularity to allow for some dynamic state to be disabled due to driver bugs without having
-    // to disable everything.  Eventually, these can be used to create fewer pipelines in the first
-    // place (b/414645289).
-    bool fUseBasicDynamicState = false;
-
 private:
     virtual bool onIsTexturable(const TextureInfo&) const = 0;
-    virtual const ColorTypeInfo* getColorTypeInfo(SkColorType, const TextureInfo&) const = 0;
+    virtual SkSpan<const ColorTypeInfo> getColorTypeInfos(const TextureInfo&) const = 0;
+
+    const ColorTypeInfo* getColorTypeInfo(SkColorType, const TextureInfo&) const;
 
     sk_sp<SkCapabilities> fCapabilities;
 };

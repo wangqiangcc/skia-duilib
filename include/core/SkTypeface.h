@@ -24,10 +24,6 @@
 #include <cstdint>
 #include <memory>
 
-#ifndef SK_SUPPORT_UNSPANNED_APIS
-#define SK_SUPPORT_UNSPANNED_APIS
-#endif
-
 class SkData;
 class SkDescriptor;
 class SkFontMgr;
@@ -60,10 +56,10 @@ public:
     /** Returns the typeface's intrinsic style attributes. */
     SkFontStyle fontStyle() const;
 
-    /** Returns true if style() has the kBold bit set. */
+    /** Returns true if fontStyle() weight is at least semi bold */
     bool isBold() const;
 
-    /** Returns true if style() has the kItalic bit set. */
+    /** Returns true if fontStyle() is not upright. */
     bool isItalic() const;
 
     /** Returns true if the typeface claims to be fixed-pitch.
@@ -95,6 +91,12 @@ public:
      *  cannot.
      */
     int getVariationDesignParameters(SkSpan<SkFontParameters::Variation::Axis> parameters) const;
+
+    /** Returns true if the typeface is internally being fake bolded. */
+    bool isSyntheticBold() const;
+
+    /** Returns true if the typeface is internally being fake obliqued. */
+    bool isSyntheticOblique() const;
 
     /** Return a 32bit value for this typeface, unique for the underlying font
         data. Will never return 0.
@@ -131,7 +133,7 @@ public:
     /** Write a unique signature to a stream, sufficient to reconstruct a
         typeface referencing the same font when Deserialize is called.
      */
-    void serialize(SkWStream*, SerializeBehavior = SerializeBehavior::kIncludeDataIfLocal) const;
+    bool serialize(SkWStream*, SerializeBehavior = SerializeBehavior::kIncludeDataIfLocal) const;
 
     /**
      *  Same as serialize(SkWStream*, ...) but returns the serialized data in SkData, instead of
@@ -156,8 +158,8 @@ public:
      */
     void unicharsToGlyphs(SkSpan<const SkUnichar> unis, SkSpan<SkGlyphID> glyphs) const;
 
-    int textToGlyphs(const void* text, size_t byteLength, SkTextEncoding encoding,
-                     SkSpan<SkGlyphID> glyphs) const;
+    size_t textToGlyphs(const void* text, size_t byteLength, SkTextEncoding encoding,
+                        SkSpan<SkGlyphID> glyphs) const;
 
     /**
      *  Return the glyphID that corresponds to the specified unicode code-point
@@ -366,7 +368,7 @@ public:
     }
     int textToGlyphs(const void* text, size_t byteLength, SkTextEncoding encoding,
                      SkGlyphID glyphs[], int maxGlyphCount) const {
-        return this->textToGlyphs(text, byteLength, encoding, {glyphs, maxGlyphCount});
+        return (int)this->textToGlyphs(text, byteLength, encoding, {glyphs, maxGlyphCount});
     }
     int getTableTags(SkFontTableTag tags[]) const {
         const size_t count = tags ? MAX_REASONABLE_TABLE_COUNT : 0;
@@ -414,7 +416,7 @@ protected:
     // The mapping from glyph to Unicode; array indices are glyph ids.
     // For each glyph, give the default Unicode value, if it exists.
     // dstArray is non-null, and points to an array of size this->countGlyphs().
-    virtual void getGlyphToUnicodeMap(SkUnichar* dstArray) const = 0;
+    virtual void getGlyphToUnicodeMap(SkSpan<SkUnichar> dstArray) const = 0;
 
     virtual std::unique_ptr<SkStreamAsset> onOpenStream(int* ttcIndex) const = 0;
 
@@ -423,20 +425,21 @@ protected:
     virtual bool onGlyphMaskNeedsCurrentColor() const = 0;
 
     virtual int onGetVariationDesignPosition(
-        SkFontArguments::VariationPosition::Coordinate coordinates[],
-        int coordinateCount) const = 0;
+                                 SkSpan<SkFontArguments::VariationPosition::Coordinate>) const = 0;
 
-    virtual int onGetVariationDesignParameters(
-        SkFontParameters::Variation::Axis parameters[], int parameterCount) const = 0;
+    virtual int onGetVariationDesignParameters(SkSpan<SkFontParameters::Variation::Axis>) const = 0;
+
+    virtual bool onIsSyntheticBold() const;
+    virtual bool onIsSyntheticOblique() const;
 
     virtual void onGetFontDescriptor(SkFontDescriptor*, bool* isLocal) const = 0;
 
-    virtual void onCharsToGlyphs(const SkUnichar* chars, int count, SkGlyphID glyphs[]) const = 0;
+    virtual void onCharsToGlyphs(SkSpan<const SkUnichar>, SkSpan<SkGlyphID>) const = 0;
     virtual int onCountGlyphs() const = 0;
 
     virtual int onGetUPEM() const = 0;
-    virtual bool onGetKerningPairAdjustments(const SkGlyphID glyphs[], int count,
-                                             int32_t adjustments[]) const;
+    virtual bool onGetKerningPairAdjustments(SkSpan<const SkGlyphID>,
+                                             SkSpan<int32_t> adjustments) const;
 
     /** Returns the family name of the typeface as known by its font manager.
      *  This name may or may not be produced by the family name iterator.
@@ -448,7 +451,7 @@ protected:
     /** Returns an iterator over the family names in the font. */
     virtual LocalizedStrings* onCreateFamilyNameIterator() const = 0;
 
-    virtual int onGetTableTags(SkFontTableTag tags[]) const = 0;
+    virtual int onGetTableTags(SkSpan<SkFontTableTag>) const = 0;
     virtual size_t onGetTableData(SkFontTableTag, size_t offset,
                                   size_t length, void* data) const = 0;
     virtual sk_sp<SkData> onCopyTableData(SkFontTableTag) const;
@@ -472,7 +475,7 @@ private:
     friend class SkPDFFont;          // getAdvancedMetrics
     friend class SkTypeface_proxy;
     friend class SkFontPriv;         // getGlyphToUnicodeMap
-    friend void TestSkTypefaceGlyphToUnicodeMap(SkTypeface&, SkUnichar*);
+    friend void TestSkTypefaceGlyphToUnicodeMap(SkTypeface&, SkSpan<SkUnichar>);
 
 private:
     SkTypefaceID        fUniqueID;

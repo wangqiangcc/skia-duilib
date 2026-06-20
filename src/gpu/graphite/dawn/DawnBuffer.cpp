@@ -77,8 +77,8 @@ void log_map_error(wgpu::MapAsyncStatus status, wgpu::StringView message) {
             statusStr = "Aborted";
             break;
         case wgpu::MapAsyncStatus::Success:
-            SK_ABORT("This status is not an error");
-            break;
+            SkDEBUGFAIL("This status is not an error");
+            return;
     }
     SKGPU_LOG(LogPriority::kError,
               "Buffer async map failed with status %s, message '%.*s'.",
@@ -182,13 +182,22 @@ DawnBuffer::DawnBuffer(const DawnSharedContext* sharedContext,
         : Buffer(sharedContext,
                  size,
                  Protected::kNo, // Dawn doesn't support protected memory
-                 /*reusableRequiresPurgeable=*/buffer.GetUsage() & wgpu::BufferUsage::MapWrite)
+                 /*reusableRequiresPurgeable=*/buffer.GetUsage() & wgpu::BufferUsage::MapWrite,
+#if defined(__EMSCRIPTEN__)
+                 // prepareForReturnToCache only needs to be called for a buffer that is mappable
+                 // for writing
+                 /* requiresPrepareForReturnToCache= */
+                                                   fBuffer.GetUsage() & wgpu::BufferUsage::MapWrite
+#else
+                 /* requiresPrepareForReturnToCache= */ false)
+#endif
         , fBuffer(std::move(buffer)) {
+
     fMapPtr = mappedAtCreationPtr;
 }
 
 #if defined(__EMSCRIPTEN__)
-bool DawnBuffer::prepareForReturnToCache(const std::function<void()>& takeRef) {
+bool DawnBuffer::prepareForReturnToCache(Resource::TakeRefFunc takeRef, void* takeRefCtx) {
     // This function is only useful for Emscripten where we have to pre-map the buffer
     // once it is returned to the cache.
     SkASSERT(this->sharedContext()->caps()->bufferMapsAreAsync());
@@ -196,9 +205,8 @@ bool DawnBuffer::prepareForReturnToCache(const std::function<void()>& takeRef) {
     // This implementation is almost Dawn-agnostic. However, Buffer base class doesn't have any
     // way of distinguishing a buffer that is mappable for writing from one mappable for reading.
     // We only need to re-map the former.
-    if (!(fBuffer.GetUsage() & wgpu::BufferUsage::MapWrite)) {
-        return false;
-    }
+    SkASSERT(fBuffer.GetUsage() & wgpu::BufferUsage::MapWrite);
+
     // We cannot start an async map while the GPU is still using the buffer. We asked that
     // our Resource not become reusable until it was purgeable (no outstanding CPU or GPU refs)
     SkASSERT(this->isPurgeable());
@@ -208,7 +216,7 @@ bool DawnBuffer::prepareForReturnToCache(const std::function<void()>& takeRef) {
     if (this->isMapped()) {
         return false;
     }
-    takeRef();
+    takeRef(takeRefCtx);
     this->asyncMap([](void* ctx, skgpu::CallbackResult result) {
                        sk_sp<DawnBuffer> buffer(static_cast<DawnBuffer*>(ctx));
                        if (result != skgpu::CallbackResult::kSuccess) {
@@ -229,7 +237,7 @@ void DawnBuffer::onAsyncMap(GpuFinishedProc proc, GpuFinishedContext ctx) {
             proc(ctx, CallbackResult::kSuccess);
             return;
         }
-        fAsyncMapCallbacks.push_back(RefCntedCallback::Make(proc, ctx));
+        fAsyncMapCallbacks.emplace_back(proc, ctx);
     }
     if (this->isUnmappable()) {
         return;
@@ -277,8 +285,7 @@ void DawnBuffer::onMap() {
             wgpu::CallbackMode::WaitAnyOnly,
             [this](wgpu::MapAsyncStatus s, wgpu::StringView m) { this->mapCallback(s, m); });
 
-    wgpu::Device device = static_cast<const DawnSharedContext*>(sharedContext())->device();
-    wgpu::Instance instance = device.GetAdapter().GetInstance();
+    wgpu::Instance instance = static_cast<const DawnSharedContext*>(sharedContext())->instance();
     [[maybe_unused]] auto status = instance.WaitAny(1, &mapWaitInfo, /*timeoutNS=*/0);
 
     if (status != wgpu::WaitStatus::Success) {
@@ -330,7 +337,7 @@ void DawnBuffer::mapCallback(StatusT status, MessageT message) {
     } else {
         log_map_error(status, message);
         for (auto& cb : this->fAsyncMapCallbacks) {
-            cb->setFailureResult();
+            cb.setFailureResult();
         }
     }
     this->fAsyncMapCallbacks.clear();

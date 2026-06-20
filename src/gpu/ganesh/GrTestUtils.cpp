@@ -31,6 +31,7 @@
 
 #include <array>
 #include <cstring>
+#include <optional>
 #include <utility>
 
 static const SkMatrix& test_matrix(SkRandom* random,
@@ -231,25 +232,25 @@ const SkPath& TestPathConvex(SkRandom* random) {
     if (!gOnce) {
         gOnce = true;
         // narrow rect
-        gPath[0] = SkPath::Polygon({{-1.5f, -50.0f},
+        gPath[0] = SkPath::Polygon({{{-1.5f, -50.0f},
                                     {-1.5f, -50.0f},
                                     { 1.5f, -50.0f},
                                     { 1.5f,  50.0f},
-                                    {-1.5f,  50.0f}}, false);
+                                    {-1.5f,  50.0f}}}, false);
         // degenerate
-        gPath[1] = SkPath::Polygon({{-0.025f, -0.025f},
+        gPath[1] = SkPath::Polygon({{{-0.025f, -0.025f},
                                     {-0.025f, -0.025f},
                                     { 0.025f, -0.025f},
                                     { 0.025f,  0.025f},
-                                    {-0.025f,  0.025f}}, false);
+                                    {-0.025f,  0.025f}}}, false);
         // clipped triangle
-        gPath[2] = SkPath::Polygon({{-10.0f, -50.0f},
+        gPath[2] = SkPath::Polygon({{{-10.0f, -50.0f},
                                     {-10.0f, -50.0f},
                                     { 10.0f, -50.0f},
                                     { 50.0f,  31.0f},
                                     { 40.0f,  50.0f},
                                     {-40.0f,  50.0f},
-                                    {-50.0f,  31.0f}}, false);
+                                    {-50.0f,  31.0f}}}, false);
 
         for (size_t i = 0; i < std::size(gPath); i++) {
             SkASSERT(gPath[i].isConvex());
@@ -285,44 +286,36 @@ void TestStyle(SkRandom* random, GrStyle* style) {
     randomize_stroke_rec(&stroke, random);
     sk_sp<SkPathEffect> pe;
     if (random->nextBool()) {
-        int cnt = random->nextRangeU(1, 50) * 2;
+        size_t cnt = random->nextRangeU(1, 50) * 2;
         std::unique_ptr<SkScalar[]> intervals(new SkScalar[cnt]);
         SkScalar sum = 0;
-        for (int i = 0; i < cnt; i++) {
+        for (size_t i = 0; i < cnt; i++) {
             intervals[i] = random->nextRangeScalar(SkDoubleToScalar(0.01),
                                                    SkDoubleToScalar(10.0));
             sum += intervals[i];
         }
         SkScalar phase = random->nextRangeScalar(0, sum);
-        pe = TestDashPathEffect::Make(intervals.get(), cnt, phase);
+        pe = TestDashPathEffect::Make({intervals.get(), cnt}, phase);
     }
     *style = GrStyle(stroke, std::move(pe));
 }
 
-TestDashPathEffect::TestDashPathEffect(const SkScalar* intervals, int count, SkScalar phase) {
-    fCount = count;
-    fIntervals.reset(count);
-    memcpy(fIntervals.get(), intervals, count * sizeof(SkScalar));
-    SkDashPath::CalcDashParameters(phase, intervals, count, &fInitialDashLength,
+TestDashPathEffect::TestDashPathEffect(SkSpan<const SkScalar> intervals, SkScalar phase) {
+    fIntervals.reset(intervals.size());
+    memcpy(fIntervals.get(), intervals.data(), intervals.size_bytes());
+    SkDashPath::CalcDashParameters(phase, fIntervals, &fInitialDashLength,
                                    &fInitialDashIndex, &fIntervalLength, &fPhase);
 }
 
-bool TestDashPathEffect::onFilterPath(SkPath* dst, const SkPath& src, SkStrokeRec* rec,
+bool TestDashPathEffect::onFilterPath(SkPathBuilder* dst, const SkPath& src, SkStrokeRec* rec,
                                       const SkRect* cullRect, const SkMatrix&) const {
-    return SkDashPath::InternalFilter(dst, src, rec, cullRect, fIntervals.get(), fCount,
+    return SkDashPath::InternalFilter(dst, src, rec, cullRect, fIntervals,
                                       fInitialDashLength, fInitialDashIndex, fIntervalLength,
                                       fPhase);
 }
 
-SkPathEffectBase::DashType TestDashPathEffect::asADash(DashInfo* info) const {
-    if (info) {
-        if (info->fCount >= fCount && info->fIntervals) {
-            memcpy(info->fIntervals, fIntervals.get(), fCount * sizeof(SkScalar));
-        }
-        info->fCount = fCount;
-        info->fPhase = fPhase;
-    }
-    return DashType::kDash;
+std::optional<SkPathEffectBase::DashInfo> TestDashPathEffect::asADash() const {
+    return {{fIntervals, fPhase}};
 }
 
 sk_sp<SkColorSpace> TestColorSpace(SkRandom* random) {

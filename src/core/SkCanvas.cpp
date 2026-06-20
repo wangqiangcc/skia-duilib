@@ -50,7 +50,6 @@
 #include "src/core/SkDevice.h"
 #include "src/core/SkImageFilterTypes.h"
 #include "src/core/SkImageFilter_Base.h"
-#include "src/core/SkImagePriv.h"
 #include "src/core/SkLatticeIter.h"
 #include "src/core/SkMaskFilterBase.h"
 #include "src/core/SkMatrixPriv.h"
@@ -61,6 +60,7 @@
 #include "src/core/SkVerticesPriv.h"
 #include "src/effects/colorfilters/SkColorFilterBase.h"
 #include "src/image/SkSurface_Base.h"
+#include "src/shaders/SkImageShader.h"
 #include "src/text/GlyphRun.h"
 #include "src/utils/SkPatchUtils.h"
 
@@ -500,7 +500,7 @@ int SkCanvas::saveLayer(const SkRect* bounds, const SkPaint* paint) {
 
 int SkCanvas::saveLayer(const SaveLayerRec& rec) {
     TRACE_EVENT0("skia", TRACE_FUNC);
-    if (rec.fPaint && rec.fPaint->nothingToDraw()) {
+    if (rec.fPaint && this->nothingToDraw(*rec.fPaint)) {
         // no need for the layer (or any of the draws until the matching restore()
         this->save();
         this->clipRect({0,0,0,0});
@@ -1587,9 +1587,13 @@ bool SkCanvas::quickReject(const SkPath& path) const {
     return path.isEmpty() || this->quickReject(path.getBounds());
 }
 
+bool SkCanvas::nothingToDraw(const SkPaint& paint) const {
+    return !this->topDevice()->surfaceProps().preservesTransparentDraws() && paint.nothingToDraw();
+}
+
 bool SkCanvas::internalQuickReject(const SkRect& bounds, const SkPaint& paint,
                                    const SkMatrix* matrix) {
-    if (!bounds.isFinite() || paint.nothingToDraw()) {
+    if (!bounds.isFinite() || this->nothingToDraw(paint)) {
         return true;
     }
 
@@ -1608,19 +1612,16 @@ SkRect SkCanvas::getLocalClipBounds() const {
         return SkRect::MakeEmpty();
     }
 
-    SkMatrix inverse;
+    auto inverse = fMCRec->fMatrix.asM33().invert();
     // if we can't invert the CTM, we can't return local clip bounds
-    if (!fMCRec->fMatrix.asM33().invert(&inverse)) {
+    if (!inverse) {
         return SkRect::MakeEmpty();
     }
 
-    SkRect bounds;
     // adjust it outwards in case we are antialiasing
     const int margin = 1;
 
-    SkRect r = SkRect::Make(ibounds.makeOutset(margin, margin));
-    inverse.mapRect(&bounds, r);
-    return bounds;
+    return inverse->mapRect(SkRect::Make(ibounds.makeOutset(margin, margin)));
 }
 
 SkIRect SkCanvas::getDeviceClipBounds() const {
@@ -1832,18 +1833,21 @@ void SkCanvas::drawImageLattice(const SkImage* image, const Lattice& lattice, co
     }
 }
 
-void SkCanvas::drawAtlas(const SkImage* atlas, const SkRSXform xform[], const SkRect tex[],
-                         const SkColor colors[], int count, SkBlendMode mode,
+void SkCanvas::drawAtlas(const SkImage* atlas, SkSpan<const SkRSXform> xform,
+                         SkSpan<const SkRect> tex, SkSpan<const SkColor> colors, SkBlendMode mode,
                          const SkSamplingOptions& sampling, const SkRect* cull,
                          const SkPaint* paint) {
     TRACE_EVENT0("skia", TRACE_FUNC);
     RETURN_ON_NULL(atlas);
-    if (count <= 0) {
+    size_t count = std::min(xform.size(), tex.size());
+    if (!colors.empty()) {
+        count = std::min(count, colors.size());
+    }
+    if (count == 0) {
         return;
     }
-    SkASSERT(atlas);
-    SkASSERT(tex);
-    this->onDrawAtlas2(atlas, xform, tex, colors, count, mode, sampling, cull, paint);
+    this->onDrawAtlas2(atlas, xform.data(), tex.data(), colors.data(), count, mode, sampling,
+                       cull, paint);
 }
 
 void SkCanvas::drawAnnotation(const SkRect& rect, const char key[], SkData* value) {
@@ -1923,7 +1927,7 @@ void SkCanvas::onDrawPaint(const SkPaint& paint) {
 void SkCanvas::internalDrawPaint(const SkPaint& paint) {
     // drawPaint does not call internalQuickReject() because computing its geometry is not free
     // (see getLocalClipBounds(), and the two conditions below are sufficient.
-    if (paint.nothingToDraw() || this->isClipEmpty()) {
+    if (this->nothingToDraw(paint) || this->isClipEmpty()) {
         return;
     }
 
@@ -1935,7 +1939,7 @@ void SkCanvas::internalDrawPaint(const SkPaint& paint) {
 
 void SkCanvas::onDrawPoints(PointMode mode, size_t count, const SkPoint pts[],
                             const SkPaint& paint) {
-    if ((long)count <= 0 || paint.nothingToDraw()) {
+    if ((long)count <= 0 || this->nothingToDraw(paint)) {
         return;
     }
     SkASSERT(pts != nullptr);
@@ -1956,14 +1960,14 @@ void SkCanvas::onDrawPoints(PointMode mode, size_t count, const SkPoint pts[],
      *        an optimization opportunity.
      */
     if (paint.getImageFilter() || paint.getMaskFilter()) {
-        if (count == 2) {
-            boundsStorage.set(pts[0], pts[1]);
-        } else {
-            boundsStorage.setBounds(pts, SkToInt(count));
-        }
-        if (this->internalQuickReject(boundsStorage, strokePaint)) {
+        auto bounds = SkRect::Bounds({pts, count});
+        if (!bounds) {
             return;
         }
+        if (this->internalQuickReject(bounds.value(), strokePaint)) {
+            return;
+        }
+        boundsStorage = bounds.value();
         boundsPtr = &boundsStorage;
     }
 
@@ -2221,7 +2225,7 @@ void SkCanvas::onDrawPath(const SkPath& path, const SkPaint& paint) {
 
     auto layer = this->aboutToDraw(paint, path.isInverseFillType() ? nullptr : &pathBounds);
     if (layer) {
-        this->topDevice()->drawPath(path, layer->paint(), false);
+        this->topDevice()->drawPath(path, layer->paint());
     }
 }
 
@@ -2345,14 +2349,14 @@ void SkCanvas::onDrawImageRect2(const SkImage* image, const SkRect& src, const S
     if (realPaint.getMaskFilter() && this->topDevice()->useDrawCoverageMaskForMaskFilters()) {
         // Route mask-filtered drawImages to drawRect() to use the auto-layer for mask filters,
         // which require all shading to be encoded in the paint.
-        SkRect drawDst = SkModifyPaintAndDstForDrawImageRect(
-                image, sampling, src, dst, constraint == kStrict_SrcRectConstraint, &realPaint);
-        if (drawDst.isEmpty()) {
-            return;
-        } else {
-            this->drawRect(drawDst, realPaint);
+        auto [drawDstRect, shader] = SkImageShader::MakeForDrawRect(
+                image, realPaint, sampling, src, dst, constraint == kStrict_SrcRectConstraint);
+        if (drawDstRect.isEmpty() || !shader) {
             return;
         }
+        realPaint.setShader(std::move(shader));
+        this->drawRect(drawDstRect, realPaint);
+        return;
     }
 
     auto layer = this->aboutToDraw(realPaint, &dst,
@@ -2441,7 +2445,7 @@ sk_sp<Slug> SkCanvas::convertBlobToSlug(
 sk_sp<Slug> SkCanvas::onConvertGlyphRunListToSlug(const sktext::GlyphRunList& glyphRunList,
                                                   const SkPaint& paint) {
     SkRect bounds = glyphRunList.sourceBoundsWithOrigin();
-    if (bounds.isEmpty() || !bounds.isFinite() || paint.nothingToDraw()) {
+    if (bounds.isEmpty() || !bounds.isFinite() || this->nothingToDraw(paint)) {
         return nullptr;
     }
     // See comment in onDrawGlyphRunList()
@@ -2602,18 +2606,22 @@ void SkCanvas::drawPatch(const SkPoint cubics[12], const SkColor colors[4],
 void SkCanvas::onDrawPatch(const SkPoint cubics[12], const SkColor colors[4],
                            const SkPoint texCoords[4], SkBlendMode bmode,
                            const SkPaint& paint) {
+    auto bounds = SkRect::Bounds({cubics, (size_t)SkPatchUtils::kNumCtrlPts});
+    if (!bounds) {
+        return; // we don't draw if the bounds are not finite
+    }
+
     // drawPatch has the same behavior restrictions as drawVertices
     SkPaint simplePaint = clean_paint_for_drawVertices(paint);
 
     // Since a patch is always within the convex hull of the control points, we discard it when its
     // bounding rectangle is completely outside the current clip.
-    SkRect bounds;
-    bounds.setBounds(cubics, SkPatchUtils::kNumCtrlPts);
-    if (this->internalQuickReject(bounds, simplePaint)) {
+    if (this->internalQuickReject(bounds.value(), simplePaint)) {
         return;
     }
 
-    auto layer = this->aboutToDraw(simplePaint, &bounds);
+    auto r = bounds.value();
+    auto layer = this->aboutToDraw(simplePaint, &r);
     if (layer) {
         this->topDevice()->drawPatch(cubics, colors, texCoords, SkBlender::Mode(bmode),
                                      layer->paint());
@@ -2669,8 +2677,9 @@ void SkCanvas::onDrawAtlas2(const SkImage* atlas, const SkRSXform xform[], const
     SkASSERT(!realPaint.getMaskFilter());
     auto layer = this->aboutToDraw(realPaint);
     if (layer) {
-        this->topDevice()->drawAtlas(xform, tex, colors, count, SkBlender::Mode(bmode),
-                                     layer->paint());
+        size_t N = SkToSizeT(count);
+        this->topDevice()->drawAtlas({xform, N}, {tex, N}, {colors, colors ? N : 0},
+                                     SkBlender::Mode(bmode), layer->paint());
     }
 }
 
@@ -2742,15 +2751,18 @@ void SkCanvas::onDrawEdgeAAImageSet2(const ImageSetEntry imageSet[], int count,
         int dstClipIndex = 0;
         for (int i = 0; i < count; ++i) {
             SkPaint imagePaint = realPaint;
-            SkRect drawDst = SkModifyPaintAndDstForDrawImageRect(
-                                imageSet[i].fImage.get(), sampling,
-                                imageSet[i].fSrcRect, imageSet[i].fDstRect,
-                                constraint == kStrict_SrcRectConstraint, &imagePaint);
-            if (drawDst.isEmpty()) {
+            auto [drawDstRect, shader] =
+                    SkImageShader::MakeForDrawRect(imageSet[i].fImage.get(),
+                                                   imagePaint,
+                                                   sampling,
+                                                   imageSet[i].fSrcRect,
+                                                   imageSet[i].fDstRect,
+                                                   constraint == kStrict_SrcRectConstraint);
+            if (drawDstRect.isEmpty() || !shader) {
                 return;
             }
-
-            auto layer = this->aboutToDraw(imagePaint, &drawDst);
+            imagePaint.setShader(std::move(shader));
+            auto layer = this->aboutToDraw(imagePaint, &drawDstRect);
             if (layer) {
                 // Since we can't call mapRect to apply any preview matrix and drawEdgeAAQuad
                 // doesn't take an optional matrix, we can modify the local-to-device matrix
@@ -2763,7 +2775,7 @@ void SkCanvas::onDrawEdgeAAImageSet2(const ImageSetEntry imageSet[], int count,
 
                 // Call drawEdgeAAImageSet on each image one at a time, to correctly
                 // paint the image.
-                this->topDevice()->drawEdgeAAQuad(drawDst,
+                this->topDevice()->drawEdgeAAQuad(drawDstRect,
                                                   imageSet[i].fHasClip ? dstClips + dstClipIndex
                                                                         : nullptr,
                                                   (QuadAAFlags)imageSet[i].fAAFlags,

@@ -14,12 +14,13 @@
 
 class SkColorSpace;
 class GrDirectContext;
+class GrRecordingContext;
 class SkPixmap;
 struct AHardwareBuffer;
 
 namespace SkImages {
 
-/** (See Skia bug 7447)
+/** (See skbug.com/40038695)
     Creates SkImage from Android hardware buffer.
     Returned SkImage takes a reference on the buffer.
     Only available on Android, when __ANDROID_API__ is defined to be 26 or greater.
@@ -51,10 +52,15 @@ SK_API sk_sp<SkImage> TextureFromAHardwareBufferWithData(
         GrSurfaceOrigin surfaceOrigin = kTopLeft_GrSurfaceOrigin);
 
 /**
- *  Like SkImagePriv::SkMakeImageFromRasterBitmap, except this can be pinned using
- *  skgpu::ganesh::PinAsTexture and CopyPixelMode is never.
+ *  Like SkImage::MakeFromBitmap, except this can be pinned using
+ *  skgpu::ganesh::PinAsTexture and Skia will *not* copy the bitmap.
  */
 SK_API sk_sp<SkImage> PinnableRasterFromBitmap(const SkBitmap&);
+
+/**
+ * Like SkImage::MakeFromBitmap, except and Skia will *not* copy the bitmap.
+ */
+SK_API sk_sp<SkImage> RasterFromBitmapNoCopy(const SkBitmap&);
 
 }  // namespace SkImages
 

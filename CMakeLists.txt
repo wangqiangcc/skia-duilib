@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.5)
 project(skia LANGUAGES CXX)
 
-set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 option(SKIA_SHARED "Build shared Skia" OFF)
@@ -12,7 +12,7 @@ option(SKIA_PDF "Build Skia with PDF support" OFF)
 option(SKIA_XML "Build Skia with xml support" ON)
 option(SKIA_GLFW "Build Skia with glfw support" OFF)
 option(SKIA_TOOLS_WINDOW "Build Skia tools window support" ON)
-option(SKIA_DUILIB_X "Build Skia with duilib-x support" OFF)
+option(SKIA_NIM_DUILIB "Build Skia with nim_duilib support" OFF)
 
 if(SKIA_STATIC AND SKIA_SHARED)
   message(ERROR "You cna only use one of SKIA_STATIC, SKIA_STATIC")
@@ -54,6 +54,7 @@ set(skia_sources
     src/base/SkTime.cpp
     src/base/SkUTF.cpp
     src/base/SkUtils.cpp
+    src/base/SkLog.cpp
 
     src/codec/SkBmpBaseCodec.cpp
     src/codec/SkBmpCodec.cpp
@@ -65,7 +66,6 @@ set(skia_sources
     src/codec/SkColorPalette.cpp
     src/codec/SkEncodedInfo.cpp
     src/codec/SkExif.cpp
-    src/codec/SkHeifCodec.cpp
     src/codec/SkIcoCodec.cpp
     src/codec/SkImageGenerator_FromEncoded.cpp
     src/codec/SkMaskSwizzler.cpp
@@ -80,6 +80,10 @@ set(skia_sources
     src/codec/SkTiffUtility.cpp
     src/codec/SkWbmpCodec.cpp
     src/codec/SkXmp.cpp
+    src/codec/SkCodecColorProfile.cpp
+    src/codec/SkHdrMetadata.cpp
+    src/codec/SkHdrAgtm.cpp
+    src/codec/SkHdrAgtmParse.cpp
 
     src/core/SkAAClip.cpp
     src/core/SkATrace.cpp
@@ -138,7 +142,6 @@ set(skia_sources
     src/core/SkDistanceFieldGen.cpp
     src/core/SkDocument.cpp
     src/core/SkDraw.cpp
-    src/core/SkDrawBase.cpp
     src/core/SkMaskFilterBase.cpp
     src/core/SkDrawShadowInfo.cpp
     src/core/SkDraw_atlas.cpp
@@ -200,7 +203,6 @@ set(skia_sources
     src/core/SkPathBuilder.cpp
     src/core/SkPathEffect.cpp
     src/core/SkPathMeasure.cpp
-    src/core/SkPathRef.cpp
     src/core/SkPathUtils.cpp
     src/core/SkPath_serial.cpp
     src/core/SkPicture.cpp
@@ -280,6 +282,13 @@ set(skia_sources
     src/core/SkYUVPlanesCache.cpp
     src/core/SkCPURecorder.cpp
     src/core/SkCPUContext.cpp
+    src/core/SkPathData.cpp
+    src/core/SkPathDump.cpp
+    src/core/SkPathIter.cpp
+    src/core/SkPathPriv.cpp
+    src/core/SkPathRaw.cpp
+    src/core/SkPathRawShapes.cpp
+    src/core/SkPath_interpolate.cpp
     
     src/effects/Sk1DPathEffect.cpp
     src/effects/Sk2DPathEffect.cpp
@@ -514,6 +523,7 @@ set(skia_sources
     src/gpu/ganesh/image/SkImage_LazyTexture.cpp
     src/gpu/ganesh/image/SkImage_RasterPinnable.cpp
     src/gpu/ganesh/image/SkSpecialImage_Ganesh.cpp
+    src/gpu/ganesh/image/GrMippedBitmap.cpp
     src/gpu/ganesh/mock/GrMockCaps.cpp
     src/gpu/ganesh/mock/GrMockGpu.cpp
     src/gpu/ganesh/mock/GrMockTypes.cpp
@@ -919,9 +929,6 @@ set(skia_sources
 
     third_party/etc1/etc1.cpp
     third_party/icu/SkLoadICU.cpp
-
-    modules/skcms/skcms.cc
-	modules/skcms/src/skcms_TransformBaseline.cc
 )
 
 if(SKIA_PDF)
@@ -929,7 +936,6 @@ if(SKIA_PDF)
     src/pdf/SkClusterator.cpp
     src/pdf/SkDeflate.cpp
     src/pdf/SkDocument_PDF_None.cpp
-    src/pdf/SkJpegInfo_none.cpp
     src/pdf/SkKeyedImage.cpp
     src/pdf/SkPDFBitmap.cpp
     src/pdf/SkPDFDevice.cpp
@@ -986,7 +992,6 @@ endif()
 
 if(SKIA_GLFW)
   list(APPEND skia_sources
-    src/gpu/ganesh/gl/glfw/GrGLMakeNativeInterface_glfw.cpp
   )
 endif()
 
@@ -994,18 +999,18 @@ if(SKIA_TOOLS_WINDOW)
   list(APPEND skia_sources
     tools/window/WindowContext.cpp
 	tools/window/GLWindowContext.cpp
-	tools/gpu/gl/win/SkWGL_win.cpp
+	tools/ganesh/gl/win/SkWGL_win.cpp
   )
 endif()
 
 if(WIN32)
   list(APPEND skia_sources
-              src/ports/SkDebug_win.cpp
               src/ports/SkFontHost_win.cpp
               src/ports/SkFontMgr_win_dw.cpp
               src/ports/SkOSFile_win.cpp
               src/ports/SkScalerContext_win_dw.cpp
               src/ports/SkTypeface_win_dw.cpp
+			  src/ports/SkLog_win.cpp
               src/utils/SkGetExecutablePath_win.cpp
               src/utils/win/SkAutoCoInitialize.cpp
               src/utils/win/SkDWrite.cpp
@@ -1020,21 +1025,18 @@ if(WIN32)
 endif()
 if(UNIX AND NOT MINGW)
   list(APPEND skia_sources
-              src/ports/SkDebug_stdio.cpp
               src/ports/SkOSFile_posix.cpp
-              src/ports/SkOSLibrary_posix.cpp
+			  src/ports/SkLog_stdio.cpp
              )
   if(APPLE)
     list(APPEND skia_sources
                 src/ports/SkFontMgr_mac_ct.cpp
-                src/ports/SkFontMgr_mac_ct_factory.cpp
-                src/ports/SkImageEncoder_CG.cpp
                 src/ports/SkImageGeneratorCG.cpp
                 src/ports/SkScalerContext_mac_ct.cpp
                 src/ports/SkTypeface_mac_ct.cpp
+				src/ports/SkLog_stdio.cpp
                 src/utils/SkGetExecutablePath_mac.cpp
                 src/utils/mac/SkCreateCGImageRef.cpp
-                src/utils/mac/SkCTFontSmoothBehavior.cpp
                 src/gpu/ganesh/gl/mac/GrGLMakeNativeInterface_mac.cpp
                )
   elseif(LINUX)
@@ -1046,6 +1048,7 @@ if(UNIX AND NOT MINGW)
                 src/ports/SkFontHost_FreeType.cpp
                 src/ports/SkFontMgr_fontconfig.cpp
                 src/ports/SkFontMgr_FontConfigInterface.cpp
+				src/ports/SkLog_stdio.cpp
                 src/utils/SkGetExecutablePath_linux.cpp
                 src/gpu/ganesh/gl/egl/GrGLMakeEGLInterface.cpp
                 src/gpu/ganesh/gl/egl/GrGLMakeNativeInterface_egl.cpp
@@ -1055,13 +1058,6 @@ endif()
 
 if(ARM)
   list(APPEND skia_sources
-              src/opts/SkBitmapProcState_arm_neon.cpp
-              src/opts/SkBitmapProcState_matrixProcs_neon.cpp
-              src/opts/SkBitmapProcState_opts_arm.cpp
-              src/opts/SkBlitMask_opts_arm.cpp
-              src/opts/SkBlitMask_opts_arm_neon.cpp
-              src/opts/SkBlitRow_opts_arm.cpp
-              src/opts/SkBlitRow_opts_arm_neon.cpp
               )
 endif()
 
@@ -1123,7 +1119,7 @@ if(SKIA_WEBP)
 endif()
 
 if(SKIA_PNG OR SKIA_PDF)
-if(SKIA_DUILIB_X)
+if(SKIA_NIM_DUILIB)
 	# use Duilib third-party/zlib
 	target_include_directories(skia PRIVATE "../zlib")
 	#target_link_libraries(skia PRIVATE duilib-zlib)
@@ -1146,7 +1142,7 @@ endif()
 endif()
 
 if(SKIA_PNG)
-if(SKIA_DUILIB_X)
+if(SKIA_NIM_DUILIB)
 	# use Duilib third-party/libpng
 	target_include_directories(skia PRIVATE "../libpng" ${CMAKE_CURRENT_BINARY_DIR}/../libpng)
 	#target_link_libraries(skia PRIVATE  png_static)
@@ -1187,6 +1183,7 @@ if(SKIA_GLFW)
 endif()
 
 if(SKIA_XML)
+  set(EXPAT_SHARED_LIBS OFF CACHE BOOL "Build static expat" FORCE)
   FetchContent_Declare(
     expat
     GIT_REPOSITORY https://github.com/libexpat/libexpat.git
@@ -1262,12 +1259,14 @@ endif()
 
 target_include_directories(skia SYSTEM PUBLIC .)
 
-if(SKIA_DUILIB_X)
+if(SKIA_NIM_DUILIB)
 set_target_properties(skia PROPERTIES
-  ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_CURRENT_LIST_DIR}/../../lib"
-  ARCHIVE_OUTPUT_DIRECTORY_DEBUG "${CMAKE_CURRENT_LIST_DIR}/../../lib/Debug"
-  ARCHIVE_OUTPUT_DIRECTORY_RELEASE "${CMAKE_CURRENT_LIST_DIR}/../../lib/Release"
+  ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_CURRENT_LIST_DIR}/../../../lib"
+  ARCHIVE_OUTPUT_DIRECTORY_DEBUG "${CMAKE_CURRENT_LIST_DIR}/../../../lib/Debug"
+  ARCHIVE_OUTPUT_DIRECTORY_RELEASE "${CMAKE_CURRENT_LIST_DIR}/../../../lib/Release"
 )
 endif()
 
 add_subdirectory(modules)
+
+target_link_libraries(skia PRIVATE skcms)

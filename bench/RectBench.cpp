@@ -11,7 +11,7 @@
 #include "include/core/SkPaint.h"
 #include "include/core/SkShader.h"
 #include "include/core/SkString.h"
-#include "include/effects/SkGradientShader.h"
+#include "include/effects/SkGradient.h"
 #include "src/base/SkRandom.h"
 #include "tools/flags/CommandLineFlags.h"
 
@@ -170,8 +170,8 @@ protected:
         this->INHERITED::onDelayedSetup();
         // Create the shader once, so that isn't included in the timing
         SkPoint pts[2] = { {0.f, 0.f}, {50.f, 50.f} };
-        SkColor colors[] = { SK_ColorWHITE, SK_ColorBLUE };
-        fShader = SkGradientShader::MakeLinear(pts, colors, nullptr, 2, SkTileMode::kClamp);
+        SkColor4f colors[] = { SkColors::kWhite, SkColors::kBlue };
+        fShader = SkShaders::LinearGradient(pts, {{colors, {}, SkTileMode::kClamp}, {}});
     }
 
     void setupPaint(SkPaint* paint) override {
@@ -440,3 +440,42 @@ DEF_BENCH(return new BlitMaskBench(SkCanvas::kPoints_PointMode,
 DEF_BENCH(return new BlitMaskBench(SkCanvas::kPoints_PointMode,
                                    BlitMaskBench::KMaskShader,
                                    "maskshader");)
+
+class RectBoundsBench : public Benchmark {
+    SkString             fName;
+    std::vector<SkPoint> fPoints;
+
+public:
+    RectBoundsBench(size_t count)
+        : fName(SkStringPrintf("rect_bounds_%zu", count))
+        , fPoints(count)
+    {}
+
+protected:
+
+    const char* onGetName() override {
+        return fName.c_str();
+    }
+
+    void onDelayedSetup() override {
+        SkRandom rand;
+        for (auto& p : fPoints) {
+            float x = rand.nextF();
+            float y = rand.nextF();
+            p = {x, y};
+        }
+    }
+
+    bool isSuitableFor(Backend backend) override {
+        return backend == Backend::kNonRendering;
+    }
+
+    void onDraw(int loops, SkCanvas*) override {
+        for (int i = 0; i < loops; ++i) {
+            (void)SkRect::Bounds(fPoints);
+        }
+    }
+};
+
+DEF_BENCH(return new RectBoundsBench(4);)
+DEF_BENCH(return new RectBoundsBench(400);)

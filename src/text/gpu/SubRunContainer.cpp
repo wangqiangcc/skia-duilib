@@ -176,7 +176,7 @@ void PathOpSubmitter::flatten(SkWriteBuffer& buffer) const {
 
     buffer.writeInt(fIsAntiAliased);
     buffer.writeScalar(fStrikeToSourceScale);
-    buffer.writePointArray(fPositions.data(), SkCount(fPositions));
+    buffer.writePointArray(fPositions);
     for (IDOrPath& idOrPath : fIDsOrPaths) {
         buffer.writeInt(idOrPath.fGlyphID);
     }
@@ -312,8 +312,7 @@ PathOpSubmitter::submitDraws(SkCanvas* canvas, SkPoint drawOrigin, const SkPaint
             SkMatrix pathMatrix = strikeToSource;
             pathMatrix.postTranslate(pos.x(), pos.y());
 
-            SkPath deviceOutline;
-            idOrPath.fPath.transform(pathMatrix, &deviceOutline);
+            SkPath deviceOutline = idOrPath.fPath.makeTransform(pathMatrix);
             deviceOutline.setIsVolatile(true);
             canvas->drawPath(deviceOutline, runPaint);
         }
@@ -437,7 +436,7 @@ void DrawableOpSubmitter::flatten(SkWriteBuffer& buffer) const {
     fStrikePromise.flatten(buffer);
 
     buffer.writeScalar(fStrikeToSourceScale);
-    buffer.writePointArray(fPositions.data(), SkCount(fPositions));
+    buffer.writePointArray(fPositions);
     for (IDOrDrawable idOrDrawable : fIDsOrDrawables) {
         buffer.writeInt(idOrDrawable.fGlyphID);
     }
@@ -834,6 +833,11 @@ public:
                             SkRect creationBounds,
                             const SDFTMatrixRange& matrixRange,
                             SubRunAllocator* alloc) {
+        // NOTE: The MaskFormat is hard coded to kA8 here. This means that when isLCD() is called
+        // from VertexFiller, it always returns false. However, VertexFiller has no other behavior
+        // that depends on this function, and drawAtlasSubrun instead determines LCD based on the
+        // fUseLCDText member variable. If this ever changes, VertexFiller will need to take an
+        // additional isLCD argument on the constructor.
         auto vertexFiller = VertexFiller::Make(MaskFormat::kA8,
                                                creationMatrix,
                                                creationBounds,
@@ -844,6 +848,10 @@ public:
         auto glyphVector = GlyphVector::Make(
                 std::move(strikePromise), get_packedIDs(accepted), alloc);
 
+        // NOTE: When creating the SubRun, only the runFont edging determines LCD usage. This is
+        // because the upstream preparation in SubRunContainer::MakeInAlloc is identical between
+        // LCD and non-LCD. Instead LCD is set here, so that when the subRun is consumed in
+        // drawAtlasSubRun, the SDFLCD renderer is chosen.
         return alloc->makeUnique<SDFTSubRun>(
                 runFont.getEdging() == SkFont::Edging::kSubpixelAntiAlias,
                 has_some_antialiasing(runFont),
@@ -1283,22 +1291,17 @@ make_sdft_strike_spec(const SkFont& font, const SkPaint& paint,
 
     // Check for dashing and adjust the intervals.
     if (SkPathEffect* pathEffect = paint.getPathEffect(); pathEffect != nullptr) {
-        SkPathEffectBase::DashInfo dashInfo;
-        if (as_PEB(pathEffect)->asADash(&dashInfo) == SkPathEffectBase::DashType::kDash) {
-            if (dashInfo.fCount > 0) {
-                // Allocate the intervals.
-                std::vector<SkScalar> scaledIntervals(dashInfo.fCount);
-                dashInfo.fIntervals = scaledIntervals.data();
-                // Call again to get the interval data.
-                (void)as_PEB(pathEffect)->asADash(&dashInfo);
-                for (SkScalar& interval : scaledIntervals) {
-                    interval /= strikeToSourceScale;
-                }
-                auto scaledDashes = SkDashPathEffect::Make(scaledIntervals.data(),
-                                                           scaledIntervals.size(),
-                                                           dashInfo.fPhase / strikeToSourceScale);
-                dfPaint.setPathEffect(scaledDashes);
+        if (auto info = as_PEB(pathEffect)->asADash()) {
+            SkSpan<const SkScalar> src = info->fIntervals;
+            SkASSERT(src.size() > 1);
+            // Allocate the intervals.
+            std::vector<SkScalar> scaledIntervals(src.size());
+            for (size_t i = 0; i < src.size(); ++i) {
+                scaledIntervals[i] = src[i] / strikeToSourceScale;
             }
+            auto scaledDashes = SkDashPathEffect::Make(scaledIntervals,
+                                                       info->fPhase / strikeToSourceScale);
+            dfPaint.setPathEffect(scaledDashes);
         }
     }
 
@@ -1643,7 +1646,7 @@ SkSpan<SkPoint> MakePointsFromBuffer(SkReadBuffer& buffer, SubRunAllocator* allo
                          BagOfBytes::WillCountFit<SkPoint>(glyphCount))) { return {}; }
 
     SkPoint* positionsData = alloc->makePODArray<SkPoint>(glyphCount);
-    if (!buffer.readPointArray(positionsData, glyphCount)) { return {}; }
+    if (!buffer.readPointArray({positionsData, glyphCount})) { return {}; }
     return {positionsData, glyphCount};
 }
 

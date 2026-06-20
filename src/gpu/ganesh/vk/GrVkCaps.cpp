@@ -325,81 +325,33 @@ void GrVkCaps::init(const GrContextOptions& contextOptions,
         fSupportsSwapchain = true;
     }
 
-    if (physicalDeviceVersion >= VK_MAKE_VERSION(1, 1, 0) ||
-        extensions.hasExtension(VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME, 1)) {
-        fSupportsPhysicalDeviceProperties2 = true;
-    }
-
-    if (physicalDeviceVersion >= VK_MAKE_VERSION(1, 1, 0) ||
-        extensions.hasExtension(VK_KHR_GET_MEMORY_REQUIREMENTS_2_EXTENSION_NAME, 1)) {
-        fSupportsMemoryRequirements2 = true;
-    }
-
-    if (physicalDeviceVersion >= VK_MAKE_VERSION(1, 1, 0) ||
-        extensions.hasExtension(VK_KHR_BIND_MEMORY_2_EXTENSION_NAME, 1)) {
-        fSupportsBindMemory2 = true;
-    }
-
-    if (physicalDeviceVersion >= VK_MAKE_VERSION(1, 1, 0) ||
-        extensions.hasExtension(VK_KHR_MAINTENANCE1_EXTENSION_NAME, 1)) {
-        fSupportsMaintenance1 = true;
-    }
-
-    if (physicalDeviceVersion >= VK_MAKE_VERSION(1, 1, 0) ||
-        extensions.hasExtension(VK_KHR_MAINTENANCE2_EXTENSION_NAME, 1)) {
-        fSupportsMaintenance2 = true;
-    }
-
-    if (physicalDeviceVersion >= VK_MAKE_VERSION(1, 1, 0) ||
-        extensions.hasExtension(VK_KHR_MAINTENANCE3_EXTENSION_NAME, 1)) {
-        fSupportsMaintenance3 = true;
-    }
-
-    if (physicalDeviceVersion >= VK_MAKE_VERSION(1, 1, 0) ||
-        (extensions.hasExtension(VK_KHR_DEDICATED_ALLOCATION_EXTENSION_NAME, 1) &&
-         this->supportsMemoryRequirements2())) {
-        fSupportsDedicatedAllocation = true;
-    }
-
-    if (physicalDeviceVersion >= VK_MAKE_VERSION(1, 1, 0) ||
-        (extensions.hasExtension(VK_KHR_EXTERNAL_MEMORY_CAPABILITIES_EXTENSION_NAME, 1) &&
-         this->supportsPhysicalDeviceProperties2() &&
-         extensions.hasExtension(VK_KHR_EXTERNAL_MEMORY_EXTENSION_NAME, 1) &&
-         this->supportsDedicatedAllocation())) {
-        fSupportsExternalMemory = true;
-    }
-
 #ifdef SK_BUILD_FOR_ANDROID
     // Currently Adreno devices are not supporting the QUEUE_FAMILY_FOREIGN_EXTENSION, so until they
     // do we don't explicitly require it here even the spec says it is required.
-    if (extensions.hasExtension(
-            VK_ANDROID_EXTERNAL_MEMORY_ANDROID_HARDWARE_BUFFER_EXTENSION_NAME, 2) &&
-       /* extensions.hasExtension(VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME, 1) &&*/
-        this->supportsExternalMemory() &&
-        this->supportsBindMemory2()) {
+    if (extensions.hasExtension(VK_ANDROID_EXTERNAL_MEMORY_ANDROID_HARDWARE_BUFFER_EXTENSION_NAME,
+                                2)
+        /* && extensions.hasExtension(VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME, 1)*/
+    ) {
         fSupportsAndroidHWBExternalMemory = true;
         fSupportsAHardwareBufferImages = true;
     }
 #endif
 
-    auto ycbcrFeatures = skgpu::GetExtensionFeatureStruct<
-            VkPhysicalDeviceSamplerYcbcrConversionFeatures>(
-                    features,
-                    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SAMPLER_YCBCR_CONVERSION_FEATURES);
-    if (ycbcrFeatures && ycbcrFeatures->samplerYcbcrConversion &&
-        (physicalDeviceVersion >= VK_MAKE_VERSION(1, 1, 0) ||
-         (extensions.hasExtension(VK_KHR_SAMPLER_YCBCR_CONVERSION_EXTENSION_NAME, 1) &&
-          this->supportsMaintenance1() && this->supportsBindMemory2() &&
-          this->supportsMemoryRequirements2() && this->supportsPhysicalDeviceProperties2()))) {
-        fSupportsYcbcrConversion = true;
-    }
+    const auto ycbcrFeatures =
+            skgpu::GetExtensionFeatureStruct<VkPhysicalDeviceSamplerYcbcrConversionFeatures>(
+                    features, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SAMPLER_YCBCR_CONVERSION_FEATURES);
+    const auto vk11Features = skgpu::GetExtensionFeatureStruct<VkPhysicalDeviceVulkan11Features>(
+            features, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES);
+    fSupportsYcbcrConversion = (ycbcrFeatures && ycbcrFeatures->samplerYcbcrConversion) ||
+                               (vk11Features && vk11Features->samplerYcbcrConversion);
 
     // We always push back the default skgpu::VulkanYcbcrConversionInfo so that the case of no
     // conversion will return a key of 0.
     fYcbcrInfos.push_back(skgpu::VulkanYcbcrConversionInfo());
 
-    if ((isProtected == GrProtected::kYes) &&
-        (physicalDeviceVersion >= VK_MAKE_VERSION(1, 1, 0))) {
+    // Ganesh requires Vulkan version 1.1 or later, which always has protected support. The
+    // protectedMemory feature is assumed enabled if isProtected is true.
+    if (isProtected == GrProtected::kYes) {
         fSupportsProtectedContent = true;
         fAvoidUpdateBuffers = true;
         fShouldAlwaysUseDedicatedImageMemory = true;
@@ -409,23 +361,25 @@ void GrVkCaps::init(const GrContextOptions& contextOptions,
         fSupportsDRMFormatModifiers = true;
     }
 
-    if (extensions.hasExtension(VK_EXT_DEVICE_FAULT_EXTENSION_NAME, 1)) {
-        fSupportsDeviceFaultInfo = true;
-    }
+    const auto deviceFaultFeatures =
+            skgpu::GetExtensionFeatureStruct<VkPhysicalDeviceFaultFeaturesEXT>(
+                    features, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT);
+    fSupportsDeviceFaultInfo = deviceFaultFeatures && deviceFaultFeatures->deviceFault;
 
-    if (extensions.hasExtension(VK_EXT_FRAME_BOUNDARY_EXTENSION_NAME, 1)) {
-        fSupportsFrameBoundary = true;
-    }
+    const auto frameBoundaryFeatures =
+            skgpu::GetExtensionFeatureStruct<VkPhysicalDeviceFrameBoundaryFeaturesEXT>(
+                    features, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAME_BOUNDARY_FEATURES_EXT);
+    fSupportsFrameBoundary = frameBoundaryFeatures && frameBoundaryFeatures->frameBoundary;
 
-    if (physicalDeviceVersion >= VK_MAKE_VERSION(1, 3, 0) ||
-        extensions.hasExtension(VK_EXT_PIPELINE_CREATION_CACHE_CONTROL_EXTENSION_NAME, 1)) {
-        auto cacheControlFeatures = skgpu::GetExtensionFeatureStruct<
-                VkPhysicalDevicePipelineCreationCacheControlFeatures>(
-                features,
-                VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_CREATION_CACHE_CONTROL_FEATURES);
-        fSupportsPipelineCreationCacheControl =
-                cacheControlFeatures && cacheControlFeatures->pipelineCreationCacheControl;
-    }
+    const auto cacheControlFeatures =
+            skgpu::GetExtensionFeatureStruct<VkPhysicalDevicePipelineCreationCacheControlFeatures>(
+                    features,
+                    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_CREATION_CACHE_CONTROL_FEATURES);
+    const auto vk13Features = skgpu::GetExtensionFeatureStruct<VkPhysicalDeviceVulkan13Features>(
+            features, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES);
+    fSupportsPipelineCreationCacheControl =
+            (cacheControlFeatures && cacheControlFeatures->pipelineCreationCacheControl) ||
+            (vk13Features && vk13Features->pipelineCreationCacheControl);
 
     fMaxInputAttachmentDescriptors = properties.limits.maxDescriptorSetInputAttachments;
 
@@ -441,13 +395,21 @@ void GrVkCaps::init(const GrContextOptions& contextOptions,
     //
     // On ARM devices we are seeing an average perf win of around 50%-60% across the board.
     if (skgpu::kARM_VkVendor == properties.vendorID) {
-        // We currently don't see any Vulkan devices that expose a memory type that supports
-        // both lazy allocated and protected memory. So for simplicity we just disable the
-        // use of memoryless attachments when using protected memory. In the future, if we ever
-        // do see devices that support both, we can look through the device's memory types here
-        // and see if any support both flags.
-        fPreferDiscardableMSAAAttachment = !fSupportsProtectedContent;
-        fSupportsMemorylessAttachments = !fSupportsProtectedContent;
+        VkMemoryPropertyFlags requiredLazyFlags = VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT;
+        if (fSupportsProtectedContent) {
+            // If we have a protected context we can only use memoryless images if they also support
+            // being protected. With current devices we don't actually expect this combination to be
+            // supported, but this at least covers us for future devices that may allow it.
+            requiredLazyFlags |= VK_MEMORY_PROPERTY_PROTECTED_BIT;
+        }
+        for (uint32_t i = 0; i < memoryProperties.memoryTypeCount; i++) {
+            const uint32_t& supportedFlags = memoryProperties.memoryTypes[i].propertyFlags;
+            if ((supportedFlags & requiredLazyFlags) == requiredLazyFlags) {
+                fPreferDiscardableMSAAAttachment = true;
+                fSupportsMemorylessAttachments = true;
+                break;
+            }
+        }
     }
 
     this->initGrCaps(vkInterface, physDev, properties, memoryProperties, features, extensions);
@@ -658,6 +620,12 @@ void GrVkCaps::applyDriverCorrectnessWorkarounds(const VkPhysicalDevicePropertie
     if (skgpu::kARM_VkVendor == properties.vendorID) {
         fShaderCaps->fRewriteMatrixVectorMultiply = true;
     }
+
+    // Avoid RelaxedPrecision with OpImageSampleImplicitLod due to driver bug with YCbCr sampling.
+    // (skbug.com/421927604)
+    if (skgpu::kNvidia_VkVendor == properties.vendorID) {
+        fShaderCaps->fCannotUseRelaxedPrecisionOnImageSample = true;
+    }
 }
 
 void GrVkCaps::initGrCaps(const skgpu::VulkanInterface* vkInterface,
@@ -705,9 +673,7 @@ void GrVkCaps::initGrCaps(const skgpu::VulkanInterface* vkInterface,
 
     fOversizedStencilSupport = true;
 
-    if (extensions.hasExtension(VK_EXT_BLEND_OPERATION_ADVANCED_EXTENSION_NAME, 2) &&
-        this->supportsPhysicalDeviceProperties2()) {
-
+    if (extensions.hasExtension(VK_EXT_BLEND_OPERATION_ADVANCED_EXTENSION_NAME, 2)) {
         VkPhysicalDeviceBlendOperationAdvancedPropertiesEXT blendProps;
         blendProps.sType =
                 VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BLEND_OPERATION_ADVANCED_PROPERTIES_EXT;
@@ -748,9 +714,7 @@ void GrVkCaps::initShaderCaps(const VkPhysicalDeviceProperties& properties,
     // Ganesh + Vulkan always emits `sk_Clockwise` to avoid some Adreno rendering errors.
     shaderCaps->fMustDeclareFragmentFrontFacing = true;
 
-    // Vulkan is based off ES 3.0 so the following should all be supported
-    shaderCaps->fUsesPrecisionModifiers = true;
-    shaderCaps->fFlatInterpolationSupport = true;
+    shaderCaps->fFlatInterpolationSupport = true; // Supported because Vulkan is based on ES 3.0
     // Flat interpolation appears to be slow on Qualcomm GPUs. This was tested in GL and is assumed
     // to be true with Vulkan as well.
     shaderCaps->fPreferFlatInterpolation = skgpu::kQualcomm_VkVendor != properties.vendorID;
@@ -1189,19 +1153,14 @@ void GrVkCaps::initFormatTable(const GrContextOptions& contextOptions,
         }
     }
 
-    bool supportsRGBA10x6 = false;
-    if (extensions.hasExtension(VK_EXT_RGBA10X6_FORMATS_EXTENSION_NAME, 1)) {
-        auto rgba10x6Feature =
-                skgpu::GetExtensionFeatureStruct<VkPhysicalDeviceRGBA10X6FormatsFeaturesEXT>(
-                        features, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RGBA10X6_FORMATS_FEATURES_EXT);
-        // Technically without this extension and exabled feature we could still use this format to
-        // sample with a ycbcr sampler. But for simplicity until we have clients requesting that, we
-        // limit the use of this format to cases where we have the extension supported.
-        supportsRGBA10x6 = rgba10x6Feature  && rgba10x6Feature->formatRgba10x6WithoutYCbCrSampler;
-    }
-
     // Format: VK_FORMAT_R10X6G10X6B10X6A10X6_UNORM_4PACK16
-    if (supportsRGBA10x6) {
+    // Technically without this extension and enabled feature we could still use this format to
+    // sample with a ycbcr sampler. But for simplicity until we have clients requesting that, we
+    // limit the use of this format to cases where we have the extension supported.
+    const auto rgba10x6Feature =
+            skgpu::GetExtensionFeatureStruct<VkPhysicalDeviceRGBA10X6FormatsFeaturesEXT>(
+                    features, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RGBA10X6_FORMATS_FEATURES_EXT);
+    if (rgba10x6Feature && rgba10x6Feature->formatRgba10x6WithoutYCbCrSampler) {
         constexpr VkFormat format = VK_FORMAT_R10X6G10X6B10X6A10X6_UNORM_4PACK16;
         auto& info = this->getFormatInfo(format);
         info.init(contextOptions, interface, physDev, properties, format);
@@ -1286,7 +1245,7 @@ void GrVkCaps::initFormatTable(const GrContextOptions& contextOptions,
         auto& info = this->getFormatInfo(format);
         info.init(contextOptions, interface, physDev, properties, format);
         if (SkToBool(info.fOptimalFlags & FormatInfo::kTexturable_Flag)) {
-            info.fColorTypeInfoCount = 1;
+            info.fColorTypeInfoCount = 2;
             info.fColorTypeInfos = std::make_unique<ColorTypeInfo[]>(info.fColorTypeInfoCount);
             int ctIdx = 0;
             // Format: VK_FORMAT_R16_UNORM, Surface: kAlpha_16
@@ -1298,6 +1257,14 @@ void GrVkCaps::initFormatTable(const GrContextOptions& contextOptions,
                 ctInfo.fFlags = ColorTypeInfo::kUploadData_Flag | ColorTypeInfo::kRenderable_Flag;
                 ctInfo.fReadSwizzle = skgpu::Swizzle("000r");
                 ctInfo.fWriteSwizzle = skgpu::Swizzle("a000");
+            }
+            // Format: VK_FORMAT_R16_UNORM, Surface: kR16_unorm
+            {
+                constexpr GrColorType ct = GrColorType::kR_16;
+                auto& ctInfo = info.fColorTypeInfos[ctIdx++];
+                ctInfo.fColorType = ct;
+                ctInfo.fTransferColorType = ct;
+                ctInfo.fFlags = ColorTypeInfo::kUploadData_Flag | ColorTypeInfo::kRenderable_Flag;
             }
         }
     }
@@ -1464,6 +1431,7 @@ void GrVkCaps::initFormatTable(const GrContextOptions& contextOptions,
     this->setColorType(GrColorType::kRGB_888x,         { VK_FORMAT_R8G8B8_UNORM,
                                                          VK_FORMAT_R8G8B8A8_UNORM,
                                                          VK_FORMAT_B8G8R8A8_UNORM, });
+    this->setColorType(GrColorType::kR_8,              { VK_FORMAT_R8_UNORM });
     this->setColorType(GrColorType::kRG_88,            { VK_FORMAT_R8G8_UNORM });
     this->setColorType(GrColorType::kBGRA_8888,        { VK_FORMAT_B8G8R8A8_UNORM });
     this->setColorType(GrColorType::kRGBA_1010102,     { VK_FORMAT_A2B10G10R10_UNORM_PACK32 });
@@ -1475,9 +1443,11 @@ void GrVkCaps::initFormatTable(const GrContextOptions& contextOptions,
     this->setColorType(GrColorType::kRGBA_F16_Clamped, { VK_FORMAT_R16G16B16A16_SFLOAT });
     this->setColorType(GrColorType::kRGB_F16F16F16x,   { VK_FORMAT_R16G16B16A16_SFLOAT});
     this->setColorType(GrColorType::kAlpha_16,         { VK_FORMAT_R16_UNORM });
+    this->setColorType(GrColorType::kR_16,             { VK_FORMAT_R16_UNORM });
     this->setColorType(GrColorType::kRG_1616,          { VK_FORMAT_R16G16_UNORM });
     this->setColorType(GrColorType::kRGBA_16161616,    { VK_FORMAT_R16G16B16A16_UNORM });
     this->setColorType(GrColorType::kRG_F16,           { VK_FORMAT_R16G16_SFLOAT });
+    this->setColorType(GrColorType::kRGBA_10x6,        { VK_FORMAT_R10X6G10X6B10X6A10X6_UNORM_4PACK16});
 }
 
 void GrVkCaps::FormatInfo::InitFormatFlags(VkFormatFeatureFlags vkFlags, uint16_t* flags) {
@@ -1513,13 +1483,17 @@ void GrVkCaps::FormatInfo::initSampleCounts(const GrContextOptions& contextOptio
                               VK_IMAGE_USAGE_SAMPLED_BIT |
                               VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
     VkImageFormatProperties properties;
-    GR_VK_CALL(interface, GetPhysicalDeviceImageFormatProperties(physDev,
-                                                                 format,
-                                                                 VK_IMAGE_TYPE_2D,
-                                                                 VK_IMAGE_TILING_OPTIMAL,
-                                                                 usage,
-                                                                 0,  // createFlags
-                                                                 &properties));
+    VkResult result = GR_VK_CALL(interface,
+                                 GetPhysicalDeviceImageFormatProperties(physDev,
+                                                                        format,
+                                                                        VK_IMAGE_TYPE_2D,
+                                                                        VK_IMAGE_TILING_OPTIMAL,
+                                                                        usage,
+                                                                        0,  // createFlags
+                                                                        &properties));
+    if (result != VK_SUCCESS) {
+        return;
+    }
     VkSampleCountFlags flags = properties.sampleCounts;
     if (flags & VK_SAMPLE_COUNT_1_BIT) {
         fColorSampleCounts.push_back(1);
@@ -1575,7 +1549,7 @@ static bool backend_format_is_external(const GrBackendFormat& format) {
     SkASSERT(ycbcrInfo);
 
     // All external formats have a valid ycbcrInfo used for sampling and a non zero external format.
-    if (ycbcrInfo->isValid() && ycbcrInfo->fExternalFormat != 0) {
+    if (ycbcrInfo->isValid() && ycbcrInfo->hasExternalFormat()) {
 #ifdef SK_DEBUG
         VkFormat vkFormat;
         SkAssertResult(GrBackendFormats::AsVkFormat(format, &vkFormat));
@@ -1802,7 +1776,7 @@ bool GrVkCaps::onAreColorTypeAndFormatCompatible(GrColorType ct,
 
     if (ycbcrInfo->isValid() && !skgpu::VkFormatNeedsYcbcrSampler(vkFormat)) {
         // Format may be undefined for external images, which are required to have YCbCr conversion.
-        if (VK_FORMAT_UNDEFINED == vkFormat && ycbcrInfo->fExternalFormat != 0) {
+        if (VK_FORMAT_UNDEFINED == vkFormat && ycbcrInfo->hasExternalFormat()) {
             return true;
         }
         return false;
@@ -1880,7 +1854,7 @@ skgpu::Swizzle GrVkCaps::onGetReadSwizzle(const GrBackendFormat& format,
     const skgpu::VulkanYcbcrConversionInfo* ycbcrInfo =
             GrBackendFormats::GetVkYcbcrConversionInfo(format);
     SkASSERT(ycbcrInfo);
-    if (ycbcrInfo->isValid() && ycbcrInfo->fExternalFormat != 0) {
+    if (ycbcrInfo->isValid() && ycbcrInfo->hasExternalFormat()) {
         // We allow these to work with any color type and never swizzle. See
         // onAreColorTypeAndFormatCompatible.
         return skgpu::Swizzle{"rgba"};
@@ -1934,7 +1908,7 @@ uint64_t GrVkCaps::computeFormatKey(const GrBackendFormat& format) const {
     const skgpu::VulkanYcbcrConversionInfo* ycbcrInfo =
             GrBackendFormats::GetVkYcbcrConversionInfo(format);
     SkASSERT(ycbcrInfo);
-    SkASSERT(!ycbcrInfo->isValid() || ycbcrInfo->fExternalFormat == 0);
+    SkASSERT(!ycbcrInfo->isValid() || !ycbcrInfo->hasExternalFormat());
 #endif
 
     // A VkFormat has a size of 64 bits.
@@ -2157,18 +2131,19 @@ std::vector<GrTest::TestFormatColorTypeCombination> GrVkCaps::getTestingCombinat
         { GrColorType::kAlpha_8,          GrBackendFormats::MakeVk(VK_FORMAT_R8_UNORM)            },
         { GrColorType::kBGR_565,          GrBackendFormats::MakeVk(VK_FORMAT_R5G6B5_UNORM_PACK16) },
         { GrColorType::kRGB_565,          GrBackendFormats::MakeVk(VK_FORMAT_B5G6R5_UNORM_PACK16) },
-        { GrColorType::kABGR_4444,       GrBackendFormats::MakeVk(VK_FORMAT_R4G4B4A4_UNORM_PACK16)},
-        { GrColorType::kABGR_4444,       GrBackendFormats::MakeVk(VK_FORMAT_B4G4R4A4_UNORM_PACK16)},
+        { GrColorType::kABGR_4444,        GrBackendFormats::MakeVk(VK_FORMAT_R4G4B4A4_UNORM_PACK16)},
+        { GrColorType::kABGR_4444,        GrBackendFormats::MakeVk(VK_FORMAT_B4G4R4A4_UNORM_PACK16)},
         { GrColorType::kRGBA_8888,        GrBackendFormats::MakeVk(VK_FORMAT_R8G8B8A8_UNORM)      },
         { GrColorType::kRGBA_8888_SRGB,   GrBackendFormats::MakeVk(VK_FORMAT_R8G8B8A8_SRGB)       },
         { GrColorType::kRGB_888x,         GrBackendFormats::MakeVk(VK_FORMAT_R8G8B8A8_UNORM)      },
         { GrColorType::kRGB_888x,         GrBackendFormats::MakeVk(VK_FORMAT_B8G8R8A8_UNORM)      },
         { GrColorType::kRGB_888x,         GrBackendFormats::MakeVk(VK_FORMAT_R8G8B8_UNORM)        },
+        { GrColorType::kR_8,              GrBackendFormats::MakeVk(VK_FORMAT_R8_UNORM)            },
         { GrColorType::kRG_88,            GrBackendFormats::MakeVk(VK_FORMAT_R8G8_UNORM)          },
         { GrColorType::kBGRA_8888,        GrBackendFormats::MakeVk(VK_FORMAT_B8G8R8A8_UNORM)      },
-        { GrColorType::kRGBA_1010102, GrBackendFormats::MakeVk(VK_FORMAT_A2B10G10R10_UNORM_PACK32)},
-        { GrColorType::kBGRA_1010102, GrBackendFormats::MakeVk(VK_FORMAT_A2R10G10B10_UNORM_PACK32)},
-        { GrColorType::kRGB_101010x, GrBackendFormats::MakeVk(VK_FORMAT_A2B10G10R10_UNORM_PACK32)},
+        { GrColorType::kRGBA_1010102,     GrBackendFormats::MakeVk(VK_FORMAT_A2B10G10R10_UNORM_PACK32)},
+        { GrColorType::kBGRA_1010102,     GrBackendFormats::MakeVk(VK_FORMAT_A2R10G10B10_UNORM_PACK32)},
+        { GrColorType::kRGB_101010x,      GrBackendFormats::MakeVk(VK_FORMAT_A2B10G10R10_UNORM_PACK32)},
         { GrColorType::kRGBA_10x6,
           GrBackendFormats::MakeVk(VK_FORMAT_R10X6G10X6B10X6A10X6_UNORM_4PACK16)},
         { GrColorType::kGray_8,           GrBackendFormats::MakeVk(VK_FORMAT_R8_UNORM)            },
@@ -2177,6 +2152,7 @@ std::vector<GrTest::TestFormatColorTypeCombination> GrVkCaps::getTestingCombinat
         { GrColorType::kRGBA_F16_Clamped, GrBackendFormats::MakeVk(VK_FORMAT_R16G16B16A16_SFLOAT) },
         { GrColorType::kRGB_F16F16F16x,   GrBackendFormats::MakeVk(VK_FORMAT_R16G16B16A16_SFLOAT) },
         { GrColorType::kAlpha_16,         GrBackendFormats::MakeVk(VK_FORMAT_R16_UNORM)           },
+        { GrColorType::kR_16,             GrBackendFormats::MakeVk(VK_FORMAT_R16_UNORM)           },
         { GrColorType::kRG_1616,          GrBackendFormats::MakeVk(VK_FORMAT_R16G16_UNORM)        },
         { GrColorType::kRGBA_16161616,    GrBackendFormats::MakeVk(VK_FORMAT_R16G16B16A16_UNORM)  },
         { GrColorType::kRG_F16,           GrBackendFormats::MakeVk(VK_FORMAT_R16G16_SFLOAT)       },

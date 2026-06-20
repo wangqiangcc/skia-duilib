@@ -20,6 +20,7 @@ namespace skgpu::graphite {
 
 class Context;
 class Device;
+class DrawContext;
 class Image;
 class Recorder;
 class TextureProxy;
@@ -34,7 +35,7 @@ public:
                                Mipmapped mipmapped = Mipmapped::kNo,
                                SkBackingFit backingFit = SkBackingFit::kExact,
                                const SkSurfaceProps* props = nullptr) {
-        return Make(recorder, info, std::move(label), budgeted, mipmapped, backingFit, props,
+        return Make(recorder, info, label, budgeted, mipmapped, backingFit, props,
                     LoadOp::kClear, /*registerWithRecorder=*/true);
     }
     // Make a surface that is not registered with the provided recorder. This surface should be
@@ -47,7 +48,7 @@ public:
                                       Budgeted budgeted = Budgeted::kYes,
                                       Mipmapped mipmapped = Mipmapped::kNo,
                                       SkBackingFit backingFit = SkBackingFit::kApprox) {
-        return Make(recorder, info, std::move(label), budgeted, mipmapped, backingFit,
+        return Make(recorder, info, label, budgeted, mipmapped, backingFit,
                     /*props=*/nullptr, LoadOp::kDiscard, /*registerWithRecorder=*/false);
     }
 
@@ -90,6 +91,8 @@ public:
     sk_sp<Image> makeImageCopy(const SkIRect* subset, Mipmapped) const;
     TextureProxy* backingTextureProxy() const;
 
+    void flushToDrawContext(DrawContext*);
+
 private:
     // Regular and scratch surfaces differ by initial clear and if they are registered or not,
     // otherwise are constructed the same.
@@ -119,7 +122,6 @@ private:
 // work when looping in a benchmark, as the controlling code expects.
 void Flush(sk_sp<SkSurface> surface);
 void Flush(SkSurface* surface);
-
 } // namespace skgpu::graphite
 
 #endif // skgpu_graphite_Surface_Graphite_DEFINED

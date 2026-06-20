@@ -91,12 +91,12 @@ else()
     target_compile_options(sksg PRIVATE -w)
 endif()
 
-# Output directory (for duilib-x build)
-if(SKIA_DUILIB_X)
+# Output directory (for nim_duilib build)
+if(SKIA_NIM_DUILIB)
     set_target_properties(sksg PROPERTIES
-        ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_CURRENT_LIST_DIR}/../../../../lib"
-        ARCHIVE_OUTPUT_DIRECTORY_DEBUG "${CMAKE_CURRENT_LIST_DIR}/../../../../lib/Debug"
-        ARCHIVE_OUTPUT_DIRECTORY_RELEASE "${CMAKE_CURRENT_LIST_DIR}/../../../../lib/Release"
+        ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_CURRENT_LIST_DIR}/../../../../../lib"
+        ARCHIVE_OUTPUT_DIRECTORY_DEBUG "${CMAKE_CURRENT_LIST_DIR}/../../../../../lib/Debug"
+        ARCHIVE_OUTPUT_DIRECTORY_RELEASE "${CMAKE_CURRENT_LIST_DIR}/../../../../../lib/Release"
     )
 endif()
 
